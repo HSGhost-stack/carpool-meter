@@ -1,25 +1,37 @@
 #!/usr/bin/env python3
 """
-Antigravity 3人拼车共享额度记账与限流服务端
-- 仅使用 Python 3 标准库（http.server + sqlite3），零第三方依赖
-- 支持 5 小时滚动窗口 + 7 天滚动窗口统计与限额校验
-- 内置极简 Web 实时看板，手机/电脑浏览器随时查看全车关联成员用量
+拼车油表 (Carpool Meter) - 服务端与远程管理后台
+- 纯 Python 3 标准库（http.server + sqlite3 + hmac + hashlib），零第三方依赖
+- 客户端插件使用 X-Team-Token 鉴权（/api/check, /api/report, /api/status, /api/calibrate）
+- Web 管理后台使用账号密码登录 + HMAC-SHA256 签名 HttpOnly Session Cookie
+- 支持在后台可视化分配成员额度、增删成员、调整模型权重、一键重置计数、修改密码，实时热生效并原子落盘
 """
 
 import argparse
-import html
+import base64
+import hashlib
+import hmac
 import json
 import os
+import secrets
 import sqlite3
 import threading
 import time
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+WEB_INDEX_PATH = os.path.join(BASE_DIR, "web", "index.html")
 
 DEFAULT_CONFIG = {
     "host": "0.0.0.0",
     "port": 18765,
     "team_token": "change-me-to-a-strong-secret",
+    "admin_username": "admin",
+    "admin_password": "change-me-admin-pass",
+    "session_secret": "",
+    "session_ttl_hours": 168,
     "db_path": "carpool_meter.db",
     "window_short_hours": 5,
     "window_long_days": 7,
@@ -44,18 +56,86 @@ DEFAULT_CONFIG = {
     "default_model_weight": 3.0,
     "chars_per_point": 4000.0,
     "members": {
-        "member-a": {"display_name": "队友A", "short_limit": 333.0, "long_limit": 3333.0},
+        "member-a": {"display_name": "车主(我)", "short_limit": 333.0, "long_limit": 3333.0},
         "member-b": {"display_name": "队友B", "short_limit": 333.0, "long_limit": 3333.0},
         "member-c": {"display_name": "队友C", "short_limit": 333.0, "long_limit": 3333.0},
     },
 }
 
 
-class QuotaStore:
-    def __init__(self, config: dict):
-        self.config = config
+def hash_password(raw_password: str, salt: str = None) -> str:
+    """使用 PBKDF2-HMAC-SHA256 哈希管理员密码"""
+    if salt is None:
+        salt = secrets.token_hex(16)
+    dk = hashlib.pbkdf2_hmac("sha256", raw_password.encode("utf-8"), salt.encode("utf-8"), 120000)
+    return f"pbkdf2${salt}${dk.hex()}"
+
+
+def verify_password(raw_password: str, stored_value: str) -> bool:
+    if not stored_value:
+        return False
+    if stored_value.startswith("pbkdf2$"):
+        parts = stored_value.split("$")
+        if len(parts) != 3:
+            return False
+        _, salt, expected_hex = parts
+        dk = hashlib.pbkdf2_hmac("sha256", raw_password.encode("utf-8"), salt.encode("utf-8"), 120000)
+        return hmac.compare_digest(dk.hex(), expected_hex)
+    if stored_value.startswith("sha256:"):
+        digest = hashlib.sha256(raw_password.encode("utf-8")).hexdigest()
+        return hmac.compare_digest(digest, stored_value[7:])
+    return hmac.compare_digest(raw_password, stored_value)
+
+
+class LoginRateLimiter:
+    """简单内存防暴力破解限流：单 IP 连续失败超过阈值后锁定"""
+
+    def __init__(self, max_attempts: int = 8, lock_seconds: int = 300):
+        self.max_attempts = max_attempts
+        self.lock_seconds = lock_seconds
         self.lock = threading.Lock()
-        self.db_path = config["db_path"]
+        self.records = {}  # ip -> {"fails": int, "locked_until": float}
+
+    def check_blocked(self, ip: str) -> int:
+        now = time.time()
+        with self.lock:
+            rec = self.records.get(ip)
+            if not rec:
+                return 0
+            remain = int(rec.get("locked_until", 0) - now)
+            if remain > 0:
+                return remain
+            if rec.get("locked_until", 0) > 0:
+                self.records.pop(ip, None)
+            return 0
+
+    def record_failure(self, ip: str):
+        now = time.time()
+        with self.lock:
+            rec = self.records.setdefault(ip, {"fails": 0, "locked_until": 0.0})
+            rec["fails"] += 1
+            if rec["fails"] >= self.max_attempts:
+                rec["locked_until"] = now + self.lock_seconds
+
+    def record_success(self, ip: str):
+        with self.lock:
+            self.records.pop(ip, None)
+
+
+class QuotaStore:
+    def __init__(self, config: dict, config_path: str = ""):
+        self.config = config
+        self.config_path = config_path
+        self.lock = threading.Lock()
+        if not self.config.get("session_secret"):
+            # 若未配置 session_secret，则基于 team_token + admin_password 派生稳定密钥或随机生成
+            self.config["session_secret"] = secrets.token_hex(32)
+            if self.config_path and os.path.exists(self.config_path):
+                try:
+                    self._save_config_unlocked()
+                except Exception:
+                    pass
+        self.db_path = self.config["db_path"]
         self._init_db()
 
     def _connect(self):
@@ -80,12 +160,8 @@ class QuotaStore:
                     )
                     """
                 )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)"
-                )
-                conn.execute(
-                    "CREATE INDEX IF NOT EXISTS idx_usage_member_ts ON usage_events(member, ts)"
-                )
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_events(ts)")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_usage_member_ts ON usage_events(member, ts)")
                 conn.execute(
                     """
                     CREATE TABLE IF NOT EXISTS calibration_snapshots (
@@ -101,6 +177,161 @@ class QuotaStore:
             finally:
                 conn.close()
 
+    def _save_config_unlocked(self):
+        if not self.config_path:
+            return
+        tmp_path = f"{self.config_path}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(self.config, f, ensure_ascii=False, indent=2)
+        os.replace(tmp_path, self.config_path)
+
+    def create_session_token(self, username: str) -> str:
+        ttl = float(self.config.get("session_ttl_hours", 168)) * 3600
+        exp = int(time.time() + ttl)
+        payload = json.dumps({"u": username, "exp": exp}, separators=(",", ":")).encode("utf-8")
+        b64 = base64.urlsafe_b64encode(payload).decode("ascii").rstrip("=")
+        secret = str(self.config.get("session_secret", "")).encode("utf-8")
+        sig = hmac.new(secret, b64.encode("ascii"), hashlib.sha256).hexdigest()
+        return f"{b64}.{sig}"
+
+    def verify_session_token(self, token: str):
+        if not token or "." not in token:
+            return None
+        try:
+            b64, sig = token.split(".", 1)
+            secret = str(self.config.get("session_secret", "")).encode("utf-8")
+            expected = hmac.new(secret, b64.encode("ascii"), hashlib.sha256).hexdigest()
+            if not hmac.compare_digest(sig, expected):
+                return None
+            padded = b64 + "=" * (-len(b64) % 4)
+            data = json.loads(base64.urlsafe_b64decode(padded).decode("utf-8"))
+            if int(data.get("exp", 0)) < int(time.time()):
+                return None
+            username = str(data.get("u") or "")
+            if username != str(self.config.get("admin_username", "admin")):
+                return None
+            return username
+        except Exception:
+            return None
+
+    def verify_admin_login(self, username: str, password: str) -> bool:
+        expected_user = str(self.config.get("admin_username", "admin"))
+        stored_pass = str(self.config.get("admin_password", ""))
+        return hmac.compare_digest(username, expected_user) and verify_password(password, stored_pass)
+
+    def get_public_config(self) -> dict:
+        with self.lock:
+            return {
+                "admin_username": self.config.get("admin_username", "admin"),
+                "team_token": self.config.get("team_token", ""),
+                "window_short_hours": float(self.config.get("window_short_hours", 5)),
+                "window_long_days": float(self.config.get("window_long_days", 7)),
+                "total_short_pool": float(self.config.get("total_short_pool", 1000.0)),
+                "total_long_pool": float(self.config.get("total_long_pool", 10000.0)),
+                "default_short_limit": float(self.config.get("default_short_limit", 333.0)),
+                "default_long_limit": float(self.config.get("default_long_limit", 3333.0)),
+                "allow_light_models_over_quota": bool(self.config.get("allow_light_models_over_quota", True)),
+                "light_model_keywords": list(self.config.get("light_model_keywords", [])),
+                "model_weights": list(self.config.get("model_weights", [])),
+                "default_model_weight": float(self.config.get("default_model_weight", 3.0)),
+                "chars_per_point": float(self.config.get("chars_per_point", 4000.0)),
+                "members": json.loads(json.dumps(self.config.get("members", {}))),
+                "using_default_password": self.config.get("admin_password") == "change-me-admin-pass",
+            }
+
+    def update_members(self, members_dict: dict) -> dict:
+        cleaned = {}
+        for raw_id, info in members_dict.items():
+            mid = str(raw_id).strip()
+            if not mid:
+                continue
+            if len(mid) > 48:
+                raise ValueError("成员 ID 长度不能超过 48 个字符")
+            display_name = str(info.get("display_name") or mid).strip()[:32]
+            short_limit = max(1.0, round(float(info.get("short_limit", 333.0)), 1))
+            long_limit = max(1.0, round(float(info.get("long_limit", 3333.0)), 1))
+            cleaned[mid] = {
+                "display_name": display_name,
+                "short_limit": short_limit,
+                "long_limit": long_limit,
+            }
+        if not cleaned:
+            raise ValueError("至少需要保留 1 位成员")
+
+        with self.lock:
+            self.config["members"] = cleaned
+            self._save_config_unlocked()
+        return self.get_public_config()
+
+    def update_settings(self, payload: dict) -> dict:
+        with self.lock:
+            if "total_short_pool" in payload:
+                self.config["total_short_pool"] = max(1.0, round(float(payload["total_short_pool"]), 1))
+            if "total_long_pool" in payload:
+                self.config["total_long_pool"] = max(1.0, round(float(payload["total_long_pool"]), 1))
+            if "window_short_hours" in payload:
+                self.config["window_short_hours"] = max(0.5, round(float(payload["window_short_hours"]), 1))
+            if "window_long_days" in payload:
+                self.config["window_long_days"] = max(1.0, round(float(payload["window_long_days"]), 1))
+            if "allow_light_models_over_quota" in payload:
+                self.config["allow_light_models_over_quota"] = bool(payload["allow_light_models_over_quota"])
+            if "team_token" in payload and str(payload["team_token"]).strip():
+                self.config["team_token"] = str(payload["team_token"]).strip()
+            if "default_model_weight" in payload:
+                self.config["default_model_weight"] = max(0.1, round(float(payload["default_model_weight"]), 2))
+            if "chars_per_point" in payload:
+                self.config["chars_per_point"] = max(100.0, round(float(payload["chars_per_point"]), 1))
+            if "light_model_keywords" in payload and isinstance(payload["light_model_keywords"], list):
+                self.config["light_model_keywords"] = [
+                    str(x).strip() for x in payload["light_model_keywords"] if str(x).strip()
+                ]
+            if "model_weights" in payload and isinstance(payload["model_weights"], list):
+                weights = []
+                for item in payload["model_weights"]:
+                    kw = str(item.get("keyword") or "").strip()
+                    if kw:
+                        weights.append({"keyword": kw, "weight": max(0.1, round(float(item.get("weight", 1.0)), 2))})
+                if weights:
+                    self.config["model_weights"] = weights
+            self._save_config_unlocked()
+        return self.get_public_config()
+
+    def update_admin_credentials(self, current_password: str, new_username: str, new_password: str):
+        with self.lock:
+            stored = str(self.config.get("admin_password", ""))
+            if not verify_password(current_password, stored):
+                raise PermissionError("当前密码不正确")
+            uname = str(new_username or self.config.get("admin_username", "admin")).strip()
+            if not uname or len(uname) > 32:
+                raise ValueError("用户名不能为空且不超过 32 位")
+            if new_password and len(new_password) < 6:
+                raise ValueError("新密码长度至少 6 位")
+            self.config["admin_username"] = uname
+            if new_password:
+                self.config["admin_password"] = hash_password(new_password)
+            # 轮换 session_secret 使旧登录态失效
+            self.config["session_secret"] = secrets.token_hex(32)
+            self._save_config_unlocked()
+            return uname
+
+    def reset_member_usage(self, member: str, scope: str = "short") -> int:
+        now = time.time()
+        short_cutoff = now - float(self.config.get("window_short_hours", 5)) * 3600
+        long_cutoff = now - float(self.config.get("window_long_days", 7)) * 86400
+        with self.lock:
+            conn = self._connect()
+            try:
+                if scope == "all":
+                    cur = conn.execute("DELETE FROM usage_events WHERE member = ?", (member,))
+                elif scope == "long":
+                    cur = conn.execute("DELETE FROM usage_events WHERE member = ? AND ts >= ?", (member, long_cutoff))
+                else:
+                    cur = conn.execute("DELETE FROM usage_events WHERE member = ? AND ts >= ?", (member, short_cutoff))
+                conn.commit()
+                return cur.rowcount
+            finally:
+                conn.close()
+
     def get_model_weight(self, model_name: str) -> float:
         lowered = (model_name or "").lower()
         for item in self.config.get("model_weights", []):
@@ -110,22 +341,15 @@ class QuotaStore:
 
     def is_light_model(self, model_name: str) -> bool:
         lowered = (model_name or "").lower()
-        return any(
-            kw.lower() in lowered
-            for kw in self.config.get("light_model_keywords", [])
-        )
+        return any(kw.lower() in lowered for kw in self.config.get("light_model_keywords", []))
 
     def get_member_limits(self, member: str) -> dict:
         members = self.config.get("members", {})
         info = members.get(member, {})
         return {
             "display_name": info.get("display_name", member),
-            "short_limit": float(
-                info.get("short_limit", self.config.get("default_short_limit", 333.0))
-            ),
-            "long_limit": float(
-                info.get("long_limit", self.config.get("default_long_limit", 3333.0))
-            ),
+            "short_limit": float(info.get("short_limit", self.config.get("default_short_limit", 333.0))),
+            "long_limit": float(info.get("long_limit", self.config.get("default_long_limit", 3333.0))),
         }
 
     def calc_points(self, model_name: str, chars_delta: int) -> float:
@@ -143,11 +367,7 @@ class QuotaStore:
         points: float = None,
     ) -> dict:
         now = time.time()
-        pts = (
-            round(float(points), 2)
-            if points is not None
-            else self.calc_points(model, chars_delta)
-        )
+        pts = round(float(points), 2) if points is not None else self.calc_points(model, chars_delta)
         with self.lock:
             conn = self._connect()
             try:
@@ -158,7 +378,6 @@ class QuotaStore:
                     """,
                     (now, member, model or "unknown", pts, max(0, int(chars_delta)), conversation_id or ""),
                 )
-                # 自动清理 30 天前的旧记录，避免数据库膨胀
                 conn.execute("DELETE FROM usage_events WHERE ts < ?", (now - 30 * 86400,))
                 conn.commit()
             finally:
@@ -183,7 +402,7 @@ class QuotaStore:
                 conn.close()
         return {"ts": now, "official_remaining_pct": pct}
 
-    def get_summary(self, current_member: str = "") -> dict:
+    def get_summary(self, current_member: str = "", recent_limit: int = 30) -> dict:
         now = time.time()
         short_hours = float(self.config.get("window_short_hours", 5))
         long_days = float(self.config.get("window_long_days", 7))
@@ -195,26 +414,16 @@ class QuotaStore:
             try:
                 short_rows = conn.execute(
                     """
-                    SELECT member,
-                           SUM(points) AS total_points,
-                           COUNT(*) AS calls,
-                           MAX(ts) AS last_ts
-                    FROM usage_events
-                    WHERE ts >= ?
-                    GROUP BY member
+                    SELECT member, SUM(points) AS total_points, COUNT(*) AS calls, MAX(ts) AS last_ts
+                    FROM usage_events WHERE ts >= ? GROUP BY member
                     """,
                     (short_cutoff,),
                 ).fetchall()
 
                 long_rows = conn.execute(
                     """
-                    SELECT member,
-                           SUM(points) AS total_points,
-                           COUNT(*) AS calls,
-                           MAX(ts) AS last_ts
-                    FROM usage_events
-                    WHERE ts >= ?
-                    GROUP BY member
+                    SELECT member, SUM(points) AS total_points, COUNT(*) AS calls, MAX(ts) AS last_ts
+                    FROM usage_events WHERE ts >= ? GROUP BY member
                     """,
                     (long_cutoff,),
                 ).fetchall()
@@ -222,31 +431,25 @@ class QuotaStore:
                 model_rows = conn.execute(
                     """
                     SELECT member, model, COUNT(*) AS calls, SUM(points) AS points
-                    FROM usage_events
-                    WHERE ts >= ?
-                    GROUP BY member, model
-                    ORDER BY points DESC
+                    FROM usage_events WHERE ts >= ? GROUP BY member, model ORDER BY points DESC
                     """,
                     (short_cutoff,),
                 ).fetchall()
 
                 recent_rows = conn.execute(
                     """
-                    SELECT ts, member, model, points, chars_delta
-                    FROM usage_events
-                    ORDER BY ts DESC
-                    LIMIT 15
-                    """
+                    SELECT id, ts, member, model, points, chars_delta
+                    FROM usage_events ORDER BY ts DESC LIMIT ?
+                    """,
+                    (int(recent_limit),),
                 ).fetchall()
 
-                cal_row = conn.execute(
+                cal_rows = conn.execute(
                     """
                     SELECT ts, member, official_remaining_pct, note
-                    FROM calibration_snapshots
-                    ORDER BY ts DESC
-                    LIMIT 1
+                    FROM calibration_snapshots ORDER BY ts DESC LIMIT 5
                     """
-                ).fetchone()
+                ).fetchall()
             finally:
                 conn.close()
 
@@ -255,11 +458,7 @@ class QuotaStore:
         models_by_member = {}
         for r in model_rows:
             models_by_member.setdefault(r["member"], []).append(
-                {
-                    "model": r["model"],
-                    "calls": int(r["calls"]),
-                    "points": round(float(r["points"]), 2),
-                }
+                {"model": r["model"], "calls": int(r["calls"]), "points": round(float(r["points"]), 2)}
             )
 
         all_member_ids = list(self.config.get("members", {}).keys())
@@ -306,6 +505,7 @@ class QuotaStore:
 
         total_short_pool = float(self.config.get("total_short_pool", 1000.0))
         total_long_pool = float(self.config.get("total_long_pool", 10000.0))
+        calibrations = [dict(r) for r in cal_rows]
 
         return {
             "now": now,
@@ -314,18 +514,17 @@ class QuotaStore:
             "team_short_points": round(team_short_points, 2),
             "team_short_pool": total_short_pool,
             "team_short_pct": round(
-                (team_short_points / total_short_pool * 100.0) if total_short_pool > 0 else 0.0,
-                1,
+                (team_short_points / total_short_pool * 100.0) if total_short_pool > 0 else 0.0, 1
             ),
             "team_long_points": round(team_long_points, 2),
             "team_long_pool": total_long_pool,
             "team_long_pct": round(
-                (team_long_points / total_long_pool * 100.0) if total_long_pool > 0 else 0.0,
-                1,
+                (team_long_points / total_long_pool * 100.0) if total_long_pool > 0 else 0.0, 1
             ),
             "members": members_summary,
             "recent": [dict(r) for r in recent_rows],
-            "latest_calibration": dict(cal_row) if cal_row else None,
+            "latest_calibration": calibrations[0] if calibrations else None,
+            "calibrations": calibrations,
         }
 
     def check_member(self, member: str, model_name: str = "") -> dict:
@@ -336,7 +535,6 @@ class QuotaStore:
 
         is_light = self.is_light_model(model_name)
         allow_light = bool(self.config.get("allow_light_models_over_quota", True))
-
         exceeded_short = me["short_points"] >= me["short_limit"]
         exceeded_long = me["long_points"] >= me["long_limit"]
 
@@ -372,121 +570,33 @@ class QuotaStore:
         elif me["long_pct"] >= 80.0:
             warning = f"提醒：你本周 {int(summary['window_long_days'])}d 配额已用 {me['long_pct']}%（{me['long_points']}/{me['long_limit']}）。"
 
-        return {
-            "allowed": True,
-            "warning": warning,
-            "reason": "",
-            "summary": summary,
-            "me": me,
-        }
+        return {"allowed": True, "warning": warning, "reason": "", "summary": summary, "me": me}
 
 
-def render_dashboard_html(summary: dict) -> str:
-    rows_html = []
-    for m in summary["members"]:
-        s_pct = min(100.0, m["short_pct"])
-        l_pct = min(100.0, m["long_pct"])
-        s_color = "#dc2626" if m["short_pct"] >= 100 else ("#d97706" if m["short_pct"] >= 80 else "#2563eb")
-        l_color = "#dc2626" if m["long_pct"] >= 100 else ("#d97706" if m["long_pct"] >= 80 else "#059669")
-        model_tags = " ".join(
-            f"<span class='tag'>{html.escape(item['model'])}: {item['calls']}次/{item['points']}分</span>"
-            for item in m.get("models_short", [])
-        ) or "<span class='muted'>本窗口暂无调用</span>"
-        last_str = (
-            time.strftime("%m-%d %H:%M:%S", time.localtime(m["last_ts"]))
-            if m.get("last_ts")
-            else "从未活跃"
-        )
-        rows_html.append(
-            f"""
-            <div class="card">
-              <div class="card-head">
-                <strong>{html.escape(m['display_name'])}</strong>
-                <span class="muted">ID: {html.escape(m['member'])} · 最近活跃: {last_str}</span>
-              </div>
-              <div class="metric">
-                <div class="label">近 {int(summary['window_short_hours'])} 小时：{m['short_points']} / {m['short_limit']} 分（{m['short_pct']}%，{m['short_calls']} 次）</div>
-                <div class="bar"><div class="fill" style="width:{s_pct}%;background:{s_color}"></div></div>
-              </div>
-              <div class="metric">
-                <div class="label">近 {int(summary['window_long_days'])} 天：{m['long_points']} / {m['long_limit']} 分（{m['long_pct']}%，{m['long_calls']} 次）</div>
-                <div class="bar"><div class="fill" style="width:{l_pct}%;background:{l_color}"></div></div>
-              </div>
-              <div class="tags">{model_tags}</div>
-            </div>
-            """
-        )
-
-    recent_html = []
-    for r in summary.get("recent", []):
-        t_str = time.strftime("%m-%d %H:%M:%S", time.localtime(r["ts"]))
-        recent_html.append(
-            f"<tr><td>{t_str}</td><td>{html.escape(r['member'])}</td>"
-            f"<td>{html.escape(r['model'])}</td><td>{r['points']}</td><td>{r['chars_delta']}</td></tr>"
-        )
-
-    cal = summary.get("latest_calibration")
-    cal_html = ""
-    if cal:
-        cal_time = time.strftime("%m-%d %H:%M", time.localtime(cal["ts"]))
-        cal_html = (
-            f"<p class='muted'>最近官方 /usage 校准：{cal_time} 由 {html.escape(cal['member'])} 记录"
-            f"「官方剩余 {cal['official_remaining_pct']}%」{(' - ' + html.escape(cal['note'])) if cal.get('note') else ''}</p>"
-        )
-
-    return f"""<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>拼车油表 · 车队实时看板</title>
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; max-width: 860px; margin: 24px auto; padding: 0 16px; background: #f8fafc; color: #0f172a; }}
-  h1 {{ font-size: 22px; margin-bottom: 6px; }}
-  .summary {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 16px; }}
-  .card {{ background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 16px; margin-bottom: 12px; }}
-  .card-head {{ display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; gap: 8px; flex-wrap: wrap; }}
-  .muted {{ color: #64748b; font-size: 13px; }}
-  .metric {{ margin-bottom: 10px; }}
-  .label {{ font-size: 14px; margin-bottom: 4px; }}
-  .bar {{ height: 10px; background: #e2e8f0; border-radius: 999px; overflow: hidden; }}
-  .fill {{ height: 100%; border-radius: 999px; transition: width .2s; }}
-  .tags {{ display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }}
-  .tag {{ background: #f1f5f9; color: #334155; font-size: 12px; padding: 2px 8px; border-radius: 999px; }}
-  table {{ width: 100%; border-collapse: collapse; background: #fff; border-radius: 12px; overflow: hidden; border: 1px solid #e2e8f0; font-size: 13px; }}
-  th, td {{ padding: 8px 10px; border-bottom: 1px solid #f1f5f9; text-align: left; }}
-  th {{ background: #f8fafc; color: #475569; }}
-</style>
-</head>
-<body>
-  <h1>拼车油表 · 车队实时看板</h1>
-  <div class="summary">
-    <div><strong>全车近 {int(summary['window_short_hours'])} 小时合计：</strong>{summary['team_short_points']} / {summary['team_short_pool']} 分（{summary['team_short_pct']}%）</div>
-    <div style="margin-top:4px;"><strong>全车近 {int(summary['window_long_days'])} 天合计：</strong>{summary['team_long_points']} / {summary['team_long_pool']} 分（{summary['team_long_pct']}%）</div>
-    {cal_html}
-  </div>
-  {''.join(rows_html)}
-  <h2 style="font-size:16px;margin-top:24px;">最近 15 次上报记录</h2>
-  <table>
-    <thead><tr><th>时间</th><th>成员</th><th>模型</th><th>估算积分</th><th>文本增量(字节)</th></tr></thead>
-    <tbody>{''.join(recent_html) or '<tr><td colspan="5" class="muted">暂无记录</td></tr>'}</tbody>
-  </table>
-</body>
-</html>
-"""
+def load_web_index() -> str:
+    if os.path.isfile(WEB_INDEX_PATH):
+        with open(WEB_INDEX_PATH, "r", encoding="utf-8") as f:
+            return f.read()
+    return "<h1>Carpool Meter UI not found (missing server/web/index.html)</h1>"
 
 
-def make_handler(store: QuotaStore):
+def make_handler(store: QuotaStore, rate_limiter: LoginRateLimiter):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
-            # 简洁日志输出
             print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {self.address_string()} {fmt % args}", flush=True)
 
-        def _send_json(self, code: int, data: dict):
+        def _client_ip(self) -> str:
+            fwd = self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            return fwd or self.client_address[0]
+
+        def _send_json(self, code: int, data: dict, extra_headers: list = None):
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(code)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            for k, v in (extra_headers or []):
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(body)
 
@@ -495,16 +605,40 @@ def make_handler(store: QuotaStore):
             self.send_response(code)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-cache")
             self.end_headers()
             self.wfile.write(body)
 
-        def _check_auth(self, query_params: dict) -> bool:
+        def _get_admin_user(self):
+            raw_cookie = self.headers.get("Cookie", "")
+            if not raw_cookie:
+                return None
+            c = SimpleCookie()
+            try:
+                c.load(raw_cookie)
+            except Exception:
+                return None
+            morsel = c.get("cm_session")
+            if not morsel:
+                return None
+            return store.verify_session_token(morsel.value)
+
+        def _check_team_auth(self, query_params: dict) -> bool:
+            if self._get_admin_user():
+                return True
             expected = store.config.get("team_token", "")
             if not expected:
                 return True
             header_token = self.headers.get("X-Team-Token", "")
             query_token = (query_params.get("token") or [""])[0]
-            return header_token == expected or query_token == expected
+            return hmac.compare_digest(header_token, expected) or hmac.compare_digest(query_token, expected)
+
+        def _make_cookie_header(self, token: str, clear: bool = False) -> tuple:
+            if clear:
+                return ("Set-Cookie", "cm_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+            max_age = int(float(store.config.get("session_ttl_hours", 168)) * 3600)
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto", "").lower() == "https" else ""
+            return ("Set-Cookie", f"cm_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}")
 
         def _read_json_body(self) -> dict:
             length = int(self.headers.get("Content-Length", "0") or "0")
@@ -521,16 +655,39 @@ def make_handler(store: QuotaStore):
                 self._send_json(200, {"ok": True, "ts": time.time()})
                 return
 
-            if not self._check_auth(qs):
-                self._send_json(401, {"error": "unauthorized: invalid team token"})
+            if parsed.path in ("/", "/admin", "/login"):
+                self._send_html(200, load_web_index())
                 return
 
-            if parsed.path == "/":
-                summary = store.get_summary()
-                self._send_html(200, render_dashboard_html(summary))
+            if parsed.path == "/api/auth/me":
+                user = self._get_admin_user()
+                self._send_json(200, {"authenticated": bool(user), "username": user or ""})
+                return
+
+            if parsed.path == "/api/admin/config":
+                if not self._get_admin_user():
+                    self._send_json(401, {"error": "请先登录管理后台"})
+                    return
+                self._send_json(200, store.get_public_config())
+                return
+
+            if parsed.path == "/api/admin/overview":
+                if not self._get_admin_user():
+                    self._send_json(401, {"error": "请先登录管理后台"})
+                    return
+                self._send_json(
+                    200,
+                    {
+                        "summary": store.get_summary(recent_limit=30),
+                        "config": store.get_public_config(),
+                    },
+                )
                 return
 
             if parsed.path == "/api/status":
+                if not self._check_team_auth(qs):
+                    self._send_json(401, {"error": "unauthorized: invalid team token"})
+                    return
                 member = (qs.get("member") or [""])[0]
                 self._send_json(200, store.get_summary(current_member=member))
                 return
@@ -540,14 +697,95 @@ def make_handler(store: QuotaStore):
         def do_POST(self):
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
-            if not self._check_auth(qs):
-                self._send_json(401, {"error": "unauthorized: invalid team token"})
-                return
 
             try:
                 body = self._read_json_body()
             except Exception as e:
                 self._send_json(400, {"error": f"invalid json: {e}"})
+                return
+
+            # 管理员登录/登出接口
+            if parsed.path == "/api/auth/login":
+                ip = self._client_ip()
+                blocked_sec = rate_limiter.check_blocked(ip)
+                if blocked_sec > 0:
+                    self._send_json(429, {"error": f"尝试次数过多，请 {blocked_sec} 秒后再试"})
+                    return
+                username = str(body.get("username") or "").strip()
+                password = str(body.get("password") or "")
+                if not store.verify_admin_login(username, password):
+                    rate_limiter.record_failure(ip)
+                    self._send_json(401, {"error": "账号或密码错误"})
+                    return
+                rate_limiter.record_success(ip)
+                tok = store.create_session_token(username)
+                self._send_json(
+                    200,
+                    {"ok": True, "username": username},
+                    extra_headers=[self._make_cookie_header(tok)],
+                )
+                return
+
+            if parsed.path == "/api/auth/logout":
+                self._send_json(200, {"ok": True}, extra_headers=[self._make_cookie_header("", clear=True)])
+                return
+
+            # 管理员管理接口（必须登录态）
+            if parsed.path.startswith("/api/admin/"):
+                admin_user = self._get_admin_user()
+                if not admin_user:
+                    self._send_json(401, {"error": "登录已过期，请重新登录"})
+                    return
+
+                try:
+                    if parsed.path == "/api/admin/members":
+                        members = body.get("members")
+                        if not isinstance(members, dict):
+                            raise ValueError("members 字段格式错误")
+                        cfg = store.update_members(members)
+                        self._send_json(200, {"ok": True, "config": cfg, "summary": store.get_summary()})
+                        return
+
+                    if parsed.path == "/api/admin/settings":
+                        cfg = store.update_settings(body)
+                        self._send_json(200, {"ok": True, "config": cfg, "summary": store.get_summary()})
+                        return
+
+                    if parsed.path == "/api/admin/member/reset":
+                        member = str(body.get("member") or "").strip()
+                        scope = str(body.get("scope") or "short").strip()
+                        if not member:
+                            raise ValueError("缺少 member 参数")
+                        deleted = store.reset_member_usage(member, scope)
+                        self._send_json(200, {"ok": True, "deleted": deleted, "summary": store.get_summary()})
+                        return
+
+                    if parsed.path == "/api/admin/password":
+                        new_user = store.update_admin_credentials(
+                            str(body.get("current_password") or ""),
+                            str(body.get("new_username") or ""),
+                            str(body.get("new_password") or ""),
+                        )
+                        tok = store.create_session_token(new_user)
+                        self._send_json(
+                            200,
+                            {"ok": True, "username": new_user},
+                            extra_headers=[self._make_cookie_header(tok)],
+                        )
+                        return
+                except PermissionError as e:
+                    self._send_json(403, {"error": str(e)})
+                    return
+                except ValueError as e:
+                    self._send_json(400, {"error": str(e)})
+                    return
+
+                self._send_json(404, {"error": "not found"})
+                return
+
+            # 客户端插件与校准接口（Team Token 或管理员均可）
+            if not self._check_team_auth(qs):
+                self._send_json(401, {"error": "unauthorized: invalid team token"})
                 return
 
             if parsed.path == "/api/check":
@@ -574,10 +812,11 @@ def make_handler(store: QuotaStore):
                 return
 
             if parsed.path == "/api/calibrate":
-                member = str(body.get("member") or "unknown").strip()
+                member = str(body.get("member") or self._get_admin_user() or "admin").strip()
                 pct = float(body.get("official_remaining_pct", 100.0))
                 note = str(body.get("note") or "")
                 res = store.record_calibration(member, pct, note)
+                res["summary"] = store.get_summary()
                 self._send_json(200, res)
                 return
 
@@ -596,23 +835,27 @@ def load_config(path: str) -> dict:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="车队共享额度记账服务端")
-    parser.add_argument(
-        "-c",
-        "--config",
-        default="server_config.json",
-        help="配置文件路径（默认 server_config.json）",
-    )
+    parser = argparse.ArgumentParser(description="拼车油表 (Carpool Meter) 服务端与管理后台")
+    parser.add_argument("-c", "--config", default="server_config.json", help="配置文件路径（默认 server_config.json）")
+    parser.add_argument("--hash-password", metavar="PASS", help="生成密码哈希（可直接写入 server_config.json）")
     args = parser.parse_args()
 
-    cfg = load_config(args.config)
-    store = QuotaStore(cfg)
-    server = ThreadingHTTPServer((cfg["host"], int(cfg["port"])), make_handler(store))
+    if args.hash_password:
+        print(hash_password(args.hash_password))
+        return
+
+    cfg_path = os.path.abspath(args.config) if args.config else ""
+    cfg = load_config(cfg_path)
+    store = QuotaStore(cfg, config_path=cfg_path)
+    limiter = LoginRateLimiter()
+    server = ThreadingHTTPServer((cfg["host"], int(cfg["port"])), make_handler(store, limiter))
     print(
-        f"车队额度记账服务已启动: http://{cfg['host']}:{cfg['port']} "
-        f"(数据库: {cfg['db_path']})",
+        f"拼车油表服务端已启动: http://{cfg['host']}:{cfg['port']} "
+        f"(管理后台: http://<你的服务器IP>:{cfg['port']}/ | 数据库: {cfg['db_path']})",
         flush=True,
     )
+    if cfg.get("admin_password") == "change-me-admin-pass":
+        print("[安全提醒] 当前使用的是默认管理员密码，建议登录后在「安全设置」中立即修改！", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

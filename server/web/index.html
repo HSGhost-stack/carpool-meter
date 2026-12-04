@@ -1,0 +1,1042 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拼车油表 · Carpool Meter 管理后台</title>
+<style>
+  :root {
+    --bg: #070b14;
+    --bg-card: rgba(17, 24, 39, 0.78);
+    --bg-card-solid: #111827;
+    --bg-input: #0b1220;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-hover: rgba(148, 163, 184, 0.34);
+    --text: #f1f5f9;
+    --text-dim: #94a3b8;
+    --text-muted: #64748b;
+    --primary: #3b82f6;
+    --primary-glow: rgba(59, 130, 246, 0.28);
+    --accent: #06b6d4;
+    --ok: #10b981;
+    --warn: #f59e0b;
+    --danger: #f43f5e;
+    --purple: #8b5cf6;
+    --radius: 16px;
+    --radius-sm: 10px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; min-height: 100%;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body::before {
+    content: "";
+    position: fixed; inset: 0; pointer-events: none; z-index: 0;
+    background:
+      radial-gradient(60% 45% at 15% 0%, rgba(59,130,246,0.16), transparent 65%),
+      radial-gradient(50% 40% at 85% 5%, rgba(6,182,212,0.12), transparent 65%),
+      radial-gradient(45% 40% at 50% 100%, rgba(139,92,246,0.08), transparent 70%);
+  }
+  .hidden { display: none !important; }
+  .mono { font-family: var(--mono); }
+
+  /* 登录界面 */
+  .login-wrap {
+    position: relative; z-index: 1;
+    min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
+  }
+  .login-card {
+    width: 100%; max-width: 400px;
+    background: var(--bg-card); backdrop-filter: blur(18px);
+    border: 1px solid var(--border); border-radius: 22px; padding: 34px 30px;
+    box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55);
+  }
+  .brand-logo {
+    display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 19px; letter-spacing: 0.2px;
+  }
+  .brand-icon {
+    width: 36px; height: 36px; border-radius: 11px;
+    background: linear-gradient(135deg, #3b82f6, #06b6d4);
+    display: inline-flex; align-items: center; justify-content: center;
+    box-shadow: 0 8px 22px rgba(59, 130, 246, 0.35);
+    flex-shrink: 0;
+  }
+  .login-sub { color: var(--text-dim); font-size: 13px; margin: 10px 0 24px; line-height: 1.5; }
+  .field { margin-bottom: 16px; }
+  .field label { display: block; font-size: 13px; color: var(--text-dim); margin-bottom: 6px; }
+  input[type="text"], input[type="password"], input[type="number"], select {
+    width: 100%; background: var(--bg-input); color: var(--text);
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    padding: 10px 12px; font-size: 14px; outline: none; transition: border-color .15s, box-shadow .15s;
+  }
+  input:focus, select:focus {
+    border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-glow);
+  }
+  .btn {
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    border: 1px solid transparent; border-radius: var(--radius-sm);
+    padding: 9px 15px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: all .15s ease; user-select: none; white-space: nowrap;
+  }
+  .btn-primary {
+    background: linear-gradient(135deg, #3b82f6, #2563eb); color: #fff;
+    box-shadow: 0 6px 18px rgba(37, 99, 235, 0.32);
+  }
+  .btn-primary:hover { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn-ghost {
+    background: rgba(148, 163, 184, 0.08); color: var(--text); border-color: var(--border);
+  }
+  .btn-ghost:hover { background: rgba(148, 163, 184, 0.16); border-color: var(--border-hover); }
+  .btn-danger {
+    background: rgba(244, 63, 94, 0.12); color: #fda4af; border-color: rgba(244, 63, 94, 0.3);
+  }
+  .btn-danger:hover { background: rgba(244, 63, 94, 0.22); }
+  .btn-sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
+  .btn-block { width: 100%; padding: 11px 16px; font-size: 14px; }
+  .err-box {
+    background: rgba(244, 63, 94, 0.12); border: 1px solid rgba(244, 63, 94, 0.35);
+    color: #fda4af; border-radius: var(--radius-sm); padding: 10px 12px; font-size: 13px; margin-bottom: 14px;
+  }
+
+  /* 主界面布局 */
+  .app { position: relative; z-index: 1; max-width: 1120px; margin: 0 auto; padding: 18px 18px 60px; }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    padding: 12px 18px; margin-bottom: 18px;
+    background: var(--bg-card); backdrop-filter: blur(16px);
+    border: 1px solid var(--border); border-radius: var(--radius);
+  }
+  .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+    font-size: 12px; font-weight: 500; border: 1px solid var(--border); background: rgba(148,163,184,.08);
+    color: var(--text-dim);
+  }
+  .pill.ok { color: #6ee7b7; border-color: rgba(16,185,129,.35); background: rgba(16,185,129,.12); }
+  .pill.warn { color: #fcd34d; border-color: rgba(245,158,11,.35); background: rgba(245,158,11,.12); }
+  .pill.danger { color: #fda4af; border-color: rgba(244,63,94,.35); background: rgba(244,63,94,.12); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  .sec-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 12px 16px; margin-bottom: 16px; border-radius: 12px;
+    background: rgba(245, 158, 11, 0.11); border: 1px solid rgba(245, 158, 11, 0.35);
+    color: #fde68a; font-size: 13px;
+  }
+
+  .tabs {
+    display: flex; gap: 6px; margin-bottom: 18px; flex-wrap: wrap;
+    background: rgba(15, 23, 42, 0.7); padding: 5px; border-radius: 13px; border: 1px solid var(--border);
+    width: fit-content; max-width: 100%;
+  }
+  .tab {
+    border: none; background: transparent; color: var(--text-dim); font-size: 13px; font-weight: 600;
+    padding: 8px 15px; border-radius: 9px; cursor: pointer; transition: all .15s;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { background: var(--primary); color: #fff; box-shadow: 0 4px 14px rgba(59,130,246,.35); }
+
+  /* 卡片与网格 */
+  .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px; }
+  @media (max-width: 900px) { .grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 680px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+  .card {
+    background: var(--bg-card); backdrop-filter: blur(14px);
+    border: 1px solid var(--border); border-radius: var(--radius); padding: 18px;
+    transition: border-color .15s;
+  }
+  .card:hover { border-color: var(--border-hover); }
+  .card-title { font-size: 14px; font-weight: 600; color: var(--text-dim); margin: 0 0 10px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .big-num { font-size: 28px; font-weight: 700; letter-spacing: -0.5px; line-height: 1.15; }
+  .sub-text { font-size: 12px; color: var(--text-dim); margin-top: 4px; }
+
+  /* 进度条与分段堆叠条 */
+  .bar-track {
+    height: 10px; border-radius: 999px; background: rgba(148, 163, 184, 0.14);
+    overflow: hidden; margin-top: 10px; display: flex;
+  }
+  .bar-fill { height: 100%; transition: width .3s ease; }
+  .bar-seg { height: 100%; transition: width .3s ease; }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; font-size: 12px; color: var(--text-dim); }
+  .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+  .legend-swatch { width: 9px; height: 9px; border-radius: 3px; }
+
+  /* 成员卡片 */
+  .member-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
+  .member-name { font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .avatar {
+    width: 30px; height: 30px; border-radius: 9px; display: inline-flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 700; color: #fff; flex-shrink: 0;
+  }
+  .metric-row { margin-bottom: 11px; }
+  .metric-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-dim); margin-bottom: 5px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 12px; min-height: 22px; }
+  .tag {
+    font-size: 11px; padding: 3px 8px; border-radius: 999px;
+    background: rgba(148, 163, 184, 0.11); color: #cbd5e1; border: 1px solid rgba(148,163,184,.12);
+  }
+  .card-actions { display: flex; gap: 8px; flex-wrap: wrap; border-top: 1px solid var(--border); padding-top: 12px; margin-top: 6px; }
+
+  /* 额度分配编辑区 */
+  .preset-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .alloc-item {
+    background: rgba(11, 18, 32, 0.72); border: 1px solid var(--border); border-radius: 13px;
+    padding: 14px 16px; margin-bottom: 12px;
+  }
+  .alloc-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
+  .alloc-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  @media (max-width: 700px) { .alloc-controls { grid-template-columns: 1fr; } }
+  .slider-row { display: flex; align-items: center; gap: 10px; margin-top: 6px; }
+  input[type="range"] { flex: 1; accent-color: var(--primary); cursor: pointer; }
+  .num-sm { width: 92px !important; padding: 6px 8px !important; text-align: right; font-family: var(--mono); }
+
+  /* 表格 */
+  .table-wrap { overflow-x: auto; border-radius: 12px; border: 1px solid var(--border); }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+  th { background: rgba(15, 23, 42, 0.85); color: var(--text-dim); font-weight: 600; font-size: 12px; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: rgba(148, 163, 184, 0.04); }
+
+  /* 开关 */
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 14px; background: rgba(11, 18, 32, 0.72); border: 1px solid var(--border); border-radius: 12px;
+  }
+  .switch { position: relative; width: 44px; height: 24px; flex-shrink: 0; }
+  .switch input { opacity: 0; width: 0; height: 0; }
+  .slider-toggle {
+    position: absolute; cursor: pointer; inset: 0; background: #334155; border-radius: 999px; transition: .2s;
+  }
+  .slider-toggle::before {
+    content: ""; position: absolute; height: 18px; width: 18px; left: 3px; bottom: 3px;
+    background: #fff; border-radius: 50%; transition: .2s;
+  }
+  .switch input:checked + .slider-toggle { background: var(--ok); }
+  .switch input:checked + .slider-toggle::before { transform: translateX(20px); }
+
+  /* 弹窗 & Toast */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(2, 6, 23, 0.72); backdrop-filter: blur(6px);
+    display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 50;
+  }
+  .modal {
+    width: 100%; max-width: 520px; background: var(--bg-card-solid);
+    border: 1px solid var(--border-hover); border-radius: 18px; padding: 22px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+  }
+  .modal h3 { margin: 0 0 12px; font-size: 17px; }
+  pre.code-box {
+    background: #050914; border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px; font-family: var(--mono); font-size: 12px; color: #93c5fd;
+    overflow-x: auto; white-space: pre; margin: 10px 0 14px;
+  }
+  .toast {
+    position: fixed; right: 20px; bottom: 20px; z-index: 99;
+    background: #0f172a; color: #f8fafc; border: 1px solid rgba(59,130,246,.45);
+    padding: 11px 16px; border-radius: 12px; font-size: 13px; font-weight: 500;
+    box-shadow: 0 14px 36px rgba(0,0,0,.45); transition: opacity .2s, transform .2s;
+  }
+</style>
+</head>
+<body>
+
+<!-- 登录页面 -->
+<div id="loginView" class="login-wrap hidden">
+  <div class="login-card">
+    <div class="brand-logo">
+      <span class="brand-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+        </svg>
+      </span>
+      <span>拼车油表 · Carpool Meter</span>
+    </div>
+    <p class="login-sub">Antigravity 共享车队远程管理后台。请使用管理员账号密码登录，在线查看全车实时油表并灵活分配成员配额。</p>
+    <div id="loginError" class="err-box hidden"></div>
+    <form id="loginForm">
+      <div class="field">
+        <label>管理员账号</label>
+        <input type="text" id="loginUser" value="admin" autocomplete="username" required>
+      </div>
+      <div class="field">
+        <label>密码</label>
+        <input type="password" id="loginPass" placeholder="请输入管理员密码" autocomplete="current-password" required>
+      </div>
+      <button type="submit" class="btn btn-primary btn-block" id="loginBtn">登录管理后台</button>
+    </form>
+  </div>
+</div>
+
+<!-- 主管理界面 -->
+<div id="appView" class="app hidden">
+  <header class="topbar">
+    <div class="brand-logo">
+      <span class="brand-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>
+        </svg>
+      </span>
+      <span>拼车油表</span>
+      <span class="pill ok"><span class="dot"></span>在线</span>
+    </div>
+    <div class="topbar-right">
+      <span class="pill mono" id="lastRefreshText">刚刚更新</span>
+      <button class="btn btn-ghost btn-sm" id="autoRefreshBtn" onclick="toggleAutoRefresh()">自动刷新: 开</button>
+      <button class="btn btn-ghost btn-sm" onclick="loadOverview(true)">立即刷新</button>
+      <button class="btn btn-ghost btn-sm" onclick="openCalibrateModal()">录入 /usage 校准</button>
+      <button class="btn btn-danger btn-sm" onclick="logout()">退出登录</button>
+    </div>
+  </header>
+
+  <div id="defaultPassBanner" class="sec-banner hidden">
+    <span>安全提醒：你当前仍在使用默认管理员密码，建议立即修改以确保远程访问安全。</span>
+    <button class="btn btn-primary btn-sm" onclick="switchTab('security')">去修改密码</button>
+  </div>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="overview" onclick="switchTab('overview')">实时油表</button>
+    <button class="tab" data-tab="allocation" onclick="switchTab('allocation')">额度分配</button>
+    <button class="tab" data-tab="settings" onclick="switchTab('settings')">策略与权重</button>
+    <button class="tab" data-tab="security" onclick="switchTab('security')">流水与安全</button>
+  </nav>
+
+  <!-- Tab 1: 实时油表 -->
+  <section id="tab-overview">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title">
+          <span id="shortPoolTitle">全车近 5 小时总油表</span>
+          <span class="pill" id="shortPoolBadge">0%</span>
+        </div>
+        <div class="big-num mono" id="shortPoolNum">0 / 1000</div>
+        <div class="sub-text" id="shortPoolSub">各成员分摊消耗占比一览</div>
+        <div class="bar-track" id="shortStackedBar"></div>
+        <div class="legend" id="shortLegend"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span id="longPoolTitle">全车近 7 天总油表</span>
+          <span class="pill" id="longPoolBadge">0%</span>
+        </div>
+        <div class="big-num mono" id="longPoolNum">0 / 10000</div>
+        <div class="sub-text" id="calibrationText">暂未录入官方 /usage 校准记录</div>
+        <div class="bar-track" id="longStackedBar"></div>
+        <div class="legend" id="longLegend"></div>
+      </div>
+    </div>
+
+    <div class="grid-3" id="memberCards"></div>
+  </section>
+
+  <!-- Tab 2: 额度分配 -->
+  <section id="tab-allocation" class="hidden">
+    <div class="card" style="margin-bottom:14px;">
+      <div class="preset-bar">
+        <div>
+          <strong style="font-size:15px;">成员配额分配</strong>
+          <div class="sub-text" id="allocSummaryText">已分配 5h 额度：0 / 1000</div>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-ghost btn-sm" onclick="applyPreset([1,1,1])">均分 (1:1:1)</button>
+          <button class="btn btn-ghost btn-sm" onclick="applyPreset([4,3,3])">按 4:3:3</button>
+          <button class="btn btn-ghost btn-sm" onclick="applyPreset([5,2.5,2.5])">按 5:2.5:2.5</button>
+          <button class="btn btn-primary btn-sm" onclick="saveMembers()">保存配额分配（热生效）</button>
+        </div>
+      </div>
+      <div id="allocList"></div>
+
+      <div style="border-top:1px solid var(--border);padding-top:14px;margin-top:10px;display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;">
+        <div style="flex:1;min-width:140px;">
+          <label style="font-size:12px;color:var(--text-dim);display:block;margin-bottom:5px;">新成员 ID（英文/数字）</label>
+          <input type="text" id="newMemberId" placeholder="例如 member-d">
+        </div>
+        <div style="flex:1;min-width:140px;">
+          <label style="font-size:12px;color:var(--text-dim);display:block;margin-bottom:5px;">显示昵称</label>
+          <input type="text" id="newMemberName" placeholder="例如 队友D">
+        </div>
+        <button class="btn btn-ghost" onclick="addMemberDraft()">+ 添加成员</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 3: 策略与权重 -->
+  <section id="tab-settings" class="hidden">
+    <div class="grid-2">
+      <div class="card">
+        <div class="card-title"><span>总池与窗口策略</span></div>
+        <div class="grid-2" style="margin-bottom:10px;">
+          <div class="field" style="margin:0;">
+            <label>全车短窗口总池（分）</label>
+            <input type="number" id="setShortPool" min="10" step="10">
+          </div>
+          <div class="field" style="margin:0;">
+            <label>全车周窗口总池（分）</label>
+            <input type="number" id="setLongPool" min="100" step="100">
+          </div>
+          <div class="field" style="margin:0;">
+            <label>短窗口时长（小时）</label>
+            <input type="number" id="setShortHours" min="0.5" step="0.5">
+          </div>
+          <div class="field" style="margin:0;">
+            <label>长窗口时长（天）</label>
+            <input type="number" id="setLongDays" min="1" step="1">
+          </div>
+        </div>
+
+        <div class="switch-row" style="margin-bottom:14px;">
+          <div>
+            <div style="font-size:14px;font-weight:600;">超额后豁免轻量模型</div>
+            <div class="sub-text">高配模型用超后，切换到 Flash / Lite / Hydrogen 仍允许继续使用</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setAllowLight">
+            <span class="slider-toggle"></span>
+          </label>
+        </div>
+
+        <div class="field">
+          <label>车队插件接入密钥（team_token）</label>
+          <div style="display:flex;gap:8px;">
+            <input type="text" id="setTeamToken" class="mono">
+            <button class="btn btn-ghost btn-sm" onclick="genRandomToken()">随机生成</button>
+          </div>
+        </div>
+        <button class="btn btn-primary" onclick="saveSettings()">保存策略配置</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>模型消耗倍率权重</span>
+          <button class="btn btn-ghost btn-sm" onclick="addWeightRow()">+ 新增规则</button>
+        </div>
+        <p class="sub-text" style="margin-top:-4px;margin-bottom:12px;">按模型名关键词匹配（不区分大小写），每次调用积分 = (1 + 增量字节 / 4000) × 倍率。</p>
+        <div id="weightList"></div>
+        <div style="margin-top:12px;display:flex;gap:10px;align-items:center;">
+          <label style="font-size:12px;color:var(--text-dim);white-space:nowrap;">未匹配默认倍率</label>
+          <input type="number" id="setDefaultWeight" step="0.5" min="0.1" class="num-sm">
+          <button class="btn btn-primary btn-sm" style="margin-left:auto;" onclick="saveSettings()">保存权重</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Tab 4: 流水与安全 -->
+  <section id="tab-security" class="hidden">
+    <div class="card" style="margin-bottom:16px;">
+      <div class="card-title">
+        <span>最近 30 条调用流水</span>
+        <select id="logMemberFilter" style="width:auto;padding:5px 10px;font-size:12px;" onchange="renderLogs()">
+          <option value="">全部成员</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>时间</th><th>成员</th><th>模型</th><th>估算积分</th><th>文本增量(字节)</th></tr></thead>
+          <tbody id="logsTbody"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card" style="max-width:520px;">
+      <div class="card-title"><span>管理员账号与安全设置</span></div>
+      <div class="field">
+        <label>当前密码（必填验证）</label>
+        <input type="password" id="secOldPass" placeholder="请输入当前密码">
+      </div>
+      <div class="field">
+        <label>管理员账号</label>
+        <input type="text" id="secNewUser">
+      </div>
+      <div class="field">
+        <label>新密码（至少 6 位，留空则仅改用户名）</label>
+        <input type="password" id="secNewPass" placeholder="请输入新密码">
+      </div>
+      <button class="btn btn-primary" onclick="updatePassword()">更新管理员账号密码</button>
+    </div>
+  </section>
+</div>
+
+<!-- 弹窗：复制成员配置 -->
+<div id="cfgModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('cfgModal')">
+  <div class="modal">
+    <h3 id="cfgModalTitle">成员客户端配置</h3>
+    <div class="sub-text">把下面内容发给该队友，保存为 <span class="mono">~/.gemini/config/plugins/carpool-meter/config.json</span> 即可接入。</div>
+    <pre class="code-box" id="cfgModalCode"></pre>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn btn-ghost" onclick="closeModal('cfgModal')">关闭</button>
+      <button class="btn btn-primary" onclick="copyModalConfig()">一键复制 JSON</button>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗：录入 /usage 校准 -->
+<div id="calModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('calModal')">
+  <div class="modal">
+    <h3>录入官方 /usage 剩余百分比</h3>
+    <div class="sub-text" style="margin-bottom:14px;">在 Antigravity 中敲 <span class="mono">/usage</span> 看到官方剩余百分比后记录在此，方便全车对照校准权重。</div>
+    <div class="field">
+      <label>官方剩余百分比（0 ~ 100）</label>
+      <input type="number" id="calPct" min="0" max="100" step="1" placeholder="例如 65">
+    </div>
+    <div class="field">
+      <label>备注（可选）</label>
+      <input type="text" id="calNote" placeholder="例如 下午三点看了眼 5h 池子">
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <button class="btn btn-ghost" onclick="closeModal('calModal')">取消</button>
+      <button class="btn btn-primary" onclick="submitCalibration()">保存校准记录</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const PALETTE = ['#3b82f6', '#06b6d4', '#8b5cf6', '#10b981', '#f59e0b', '#ec4899'];
+let state = { summary: null, config: null, draftMembers: {}, autoRefresh: true, timer: null };
+
+function esc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.remove('hidden');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+function fmtTime(ts) {
+  if (!ts) return '从未活跃';
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 401 && !url.startsWith('/api/auth/')) {
+    showLogin();
+    throw new Error(data.error || '登录已过期');
+  }
+  if (!res.ok) throw new Error(data.error || `请求失败 (${res.status})`);
+  return data;
+}
+
+function showLogin() {
+  clearInterval(state.timer);
+  document.getElementById('appView').classList.add('hidden');
+  document.getElementById('loginView').classList.remove('hidden');
+}
+
+function showApp() {
+  document.getElementById('loginView').classList.add('hidden');
+  document.getElementById('appView').classList.remove('hidden');
+  startRefreshTimer();
+}
+
+function startRefreshTimer() {
+  clearInterval(state.timer);
+  if (state.autoRefresh) {
+    state.timer = setInterval(() => loadOverview(false), 10000);
+  }
+}
+
+function toggleAutoRefresh() {
+  state.autoRefresh = !state.autoRefresh;
+  document.getElementById('autoRefreshBtn').textContent = `自动刷新: ${state.autoRefresh ? '开' : '关'}`;
+  startRefreshTimer();
+}
+
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  ['overview', 'allocation', 'settings', 'security'].forEach(t => {
+    document.getElementById(`tab-${t}`).classList.toggle('hidden', t !== name);
+  });
+}
+
+async function init() {
+  try {
+    const me = await api('/api/auth/me');
+    if (me.authenticated) {
+      showApp();
+      await loadOverview(true);
+    } else {
+      showLogin();
+    }
+  } catch {
+    showLogin();
+  }
+}
+
+document.getElementById('loginForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const errEl = document.getElementById('loginError');
+  errEl.classList.add('hidden');
+  const btn = document.getElementById('loginBtn');
+  btn.disabled = true; btn.textContent = '登录中...';
+  try {
+    await api('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({
+        username: document.getElementById('loginUser').value.trim(),
+        password: document.getElementById('loginPass').value,
+      }),
+    });
+    document.getElementById('loginPass').value = '';
+    showApp();
+    await loadOverview(true);
+    showToast('欢迎回来，已进入管理后台');
+  } catch (err) {
+    errEl.textContent = err.message;
+    errEl.classList.remove('hidden');
+  } finally {
+    btn.disabled = false; btn.textContent = '登录管理后台';
+  }
+});
+
+async function logout() {
+  await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  showLogin();
+  showToast('已退出登录');
+}
+
+async function loadOverview(syncEditors = false) {
+  try {
+    const data = await api('/api/admin/overview');
+    state.summary = data.summary;
+    state.config = data.config;
+    document.getElementById('lastRefreshText').textContent = `更新于 ${fmtTime(Date.now()/1000).slice(6)}`;
+    document.getElementById('defaultPassBanner').classList.toggle('hidden', !data.config.using_default_password);
+    renderOverview();
+    renderLogs();
+    if (syncEditors) {
+      state.draftMembers = JSON.parse(JSON.stringify(data.config.members || {}));
+      renderAllocation();
+      renderSettings();
+      document.getElementById('secNewUser').value = data.config.admin_username || 'admin';
+    }
+  } catch (err) {
+    if (syncEditors) showToast(err.message);
+  }
+}
+
+function statusMeta(pct) {
+  if (pct >= 100) return { cls: 'danger', text: '已达上限', color: '#f43f5e' };
+  if (pct >= 80) return { cls: 'warn', text: '即将触顶', color: '#f59e0b' };
+  return { cls: 'ok', text: '运行正常', color: '#3b82f6' };
+}
+
+function renderStacked(trackId, legendId, members, pool, field) {
+  const track = document.getElementById(trackId);
+  const legend = document.getElementById(legendId);
+  track.innerHTML = '';
+  legend.innerHTML = '';
+  members.forEach((m, i) => {
+    const color = PALETTE[i % PALETTE.length];
+    const pct = pool > 0 ? Math.min(100, (m[field] / pool) * 100) : 0;
+    const seg = document.createElement('div');
+    seg.className = 'bar-seg';
+    seg.style.width = `${pct}%`;
+    seg.style.background = color;
+    seg.title = `${m.display_name}: ${m[field]} 分 (${pct.toFixed(1)}%)`;
+    track.appendChild(seg);
+
+    const item = document.createElement('span');
+    item.className = 'legend-item';
+    item.innerHTML = `<span class="legend-swatch" style="background:${color}"></span>${esc(m.display_name)} <span class="mono">${m[field]}</span>`;
+    legend.appendChild(item);
+  });
+}
+
+function renderOverview() {
+  const s = state.summary;
+  if (!s) return;
+  const sh = Math.round(s.window_short_hours);
+  const ld = Math.round(s.window_long_days);
+
+  document.getElementById('shortPoolTitle').textContent = `全车近 ${sh} 小时总油表`;
+  document.getElementById('shortPoolNum').textContent = `${s.team_short_points} / ${s.team_short_pool}`;
+  const sb = document.getElementById('shortPoolBadge');
+  const sm = statusMeta(s.team_short_pct);
+  sb.className = `pill ${sm.cls}`;
+  sb.textContent = `已用 ${s.team_short_pct}%`;
+  renderStacked('shortStackedBar', 'shortLegend', s.members, s.team_short_pool, 'short_points');
+
+  document.getElementById('longPoolTitle').textContent = `全车近 ${ld} 天总油表`;
+  document.getElementById('longPoolNum').textContent = `${s.team_long_points} / ${s.team_long_pool}`;
+  const lb = document.getElementById('longPoolBadge');
+  const lm = statusMeta(s.team_long_pct);
+  lb.className = `pill ${lm.cls}`;
+  lb.textContent = `已用 ${s.team_long_pct}%`;
+  renderStacked('longStackedBar', 'longLegend', s.members, s.team_long_pool, 'long_points');
+
+  const cal = s.latest_calibration;
+  document.getElementById('calibrationText').textContent = cal
+    ? `最近官方 /usage 校准（${fmtTime(cal.ts)} by ${cal.member}）：剩余 ${cal.official_remaining_pct}%${cal.note ? ' · ' + cal.note : ''}`
+    : '暂未录入官方 /usage 校准记录，可点右上角随时录入';
+
+  const cards = document.getElementById('memberCards');
+  cards.innerHTML = '';
+  s.members.forEach((m, i) => {
+    const color = PALETTE[i % PALETTE.length];
+    const st = statusMeta(Math.max(m.short_pct, m.long_pct));
+    const modelsHtml = (m.models_short || []).length
+      ? m.models_short.map(x => `<span class="tag mono">${esc(x.model)} · ${x.calls}次/${x.points}分</span>`).join('')
+      : '<span class="sub-text">近窗口暂无模型调用</span>';
+
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `
+      <div class="member-head">
+        <div class="member-name">
+          <span class="avatar" style="background:${color}">${esc((m.display_name || m.member).slice(0,1).toUpperCase())}</span>
+          <div>
+            <div>${esc(m.display_name)}</div>
+            <div class="sub-text mono">${esc(m.member)} · ${fmtTime(m.last_ts)}</div>
+          </div>
+        </div>
+        <span class="pill ${st.cls}"><span class="dot"></span>${st.text}</span>
+      </div>
+      <div class="metric-row">
+        <div class="metric-head"><span>近 ${sh} 小时 (${m.short_calls}次)</span><span class="mono">${m.short_points} / ${m.short_limit} (${m.short_pct}%)</span></div>
+        <div class="bar-track" style="margin-top:0;"><div class="bar-fill" style="width:${Math.min(100,m.short_pct)}%;background:${statusMeta(m.short_pct).color}"></div></div>
+      </div>
+      <div class="metric-row">
+        <div class="metric-head"><span>近 ${ld} 天 (${m.long_calls}次)</span><span class="mono">${m.long_points} / ${m.long_limit} (${m.long_pct}%)</span></div>
+        <div class="bar-track" style="margin-top:0;"><div class="bar-fill" style="width:${Math.min(100,m.long_pct)}%;background:${m.long_pct>=100?'#f43f5e':(m.long_pct>=80?'#f59e0b':'#10b981')}"></div></div>
+      </div>
+      <div class="tags">${modelsHtml}</div>
+      <div class="card-actions">
+        <button class="btn btn-ghost btn-sm" onclick="openConfigModal('${esc(m.member)}','${esc(m.display_name)}')">接入配置</button>
+        <button class="btn btn-ghost btn-sm" onclick="resetMember('${esc(m.member)}','${esc(m.display_name)}')">清零本轮</button>
+      </div>
+    `;
+    cards.appendChild(card);
+  });
+}
+
+/* 额度分配面板 */
+function renderAllocation() {
+  const list = document.getElementById('allocList');
+  list.innerHTML = '';
+  const totalS = Number(state.config?.total_short_pool || 1000);
+  const totalL = Number(state.config?.total_long_pool || 10000);
+  const ids = Object.keys(state.draftMembers);
+
+  ids.forEach((mid, i) => {
+    const m = state.draftMembers[mid];
+    const color = PALETTE[i % PALETTE.length];
+    const row = document.createElement('div');
+    row.className = 'alloc-item';
+    row.innerHTML = `
+      <div class="alloc-top">
+        <div style="display:flex;align-items:center;gap:10px;flex:1;min-width:200px;">
+          <span class="avatar" style="background:${color}">${esc((m.display_name||mid).slice(0,1).toUpperCase())}</span>
+          <input type="text" value="${esc(m.display_name)}" style="max-width:180px;padding:6px 10px;"
+            oninput="state.draftMembers['${esc(mid)}'].display_name=this.value">
+          <span class="pill mono">${esc(mid)}</span>
+        </div>
+        <button class="btn btn-danger btn-sm" onclick="removeMemberDraft('${esc(mid)}')">删除</button>
+      </div>
+      <div class="alloc-controls">
+        <div>
+          <div class="metric-head"><span>短窗口上限（5h 积分）</span><span class="mono" id="spct-${esc(mid)}"></span></div>
+          <div class="slider-row">
+            <input type="range" min="10" max="${Math.max(totalS, m.short_limit)}" step="5" value="${m.short_limit}"
+              oninput="updateDraftVal('${esc(mid)}','short_limit',this.value,true)">
+            <input type="number" class="num-sm" min="1" step="5" value="${m.short_limit}" id="snum-${esc(mid)}"
+              oninput="updateDraftVal('${esc(mid)}','short_limit',this.value,false)">
+          </div>
+        </div>
+        <div>
+          <div class="metric-head"><span>周窗口上限（7d 积分）</span><span class="mono" id="lpct-${esc(mid)}"></span></div>
+          <div class="slider-row">
+            <input type="range" min="50" max="${Math.max(totalL, m.long_limit)}" step="50" value="${m.long_limit}"
+              oninput="updateDraftVal('${esc(mid)}','long_limit',this.value,true)">
+            <input type="number" class="num-sm" min="1" step="50" value="${m.long_limit}" id="lnum-${esc(mid)}"
+              oninput="updateDraftVal('${esc(mid)}','long_limit',this.value,false)">
+          </div>
+        </div>
+      </div>
+    `;
+    list.appendChild(row);
+  });
+  refreshAllocSummary();
+}
+
+function updateDraftVal(mid, field, val, fromSlider) {
+  const num = Math.max(1, Number(val) || 1);
+  state.draftMembers[mid][field] = num;
+  if (fromSlider) {
+    const targetId = field === 'short_limit' ? `snum-${mid}` : `lnum-${mid}`;
+    const el = document.getElementById(targetId);
+    if (el) el.value = num;
+  } else {
+    renderAllocation();
+    return;
+  }
+  refreshAllocSummary();
+}
+
+function refreshAllocSummary() {
+  const totalS = Number(state.config?.total_short_pool || 1000);
+  const totalL = Number(state.config?.total_long_pool || 10000);
+  let sumS = 0, sumL = 0;
+  Object.entries(state.draftMembers).forEach(([mid, m]) => {
+    sumS += Number(m.short_limit || 0);
+    sumL += Number(m.long_limit || 0);
+    const sp = document.getElementById(`spct-${mid}`);
+    const lp = document.getElementById(`lpct-${mid}`);
+    if (sp) sp.textContent = `占总池 ${(m.short_limit / totalS * 100).toFixed(1)}%`;
+    if (lp) lp.textContent = `占总池 ${(m.long_limit / totalL * 100).toFixed(1)}%`;
+  });
+  const el = document.getElementById('allocSummaryText');
+  el.textContent = `当前已分配：短窗口 ${sumS.toFixed(0)} / ${totalS} 分 ｜ 周窗口 ${sumL.toFixed(0)} / ${totalL} 分`;
+  el.style.color = sumS > totalS ? '#fcd34d' : '#94a3b8';
+}
+
+function applyPreset(ratios) {
+  const ids = Object.keys(state.draftMembers);
+  if (!ids.length) return;
+  const totalS = Number(state.config?.total_short_pool || 1000);
+  const totalL = Number(state.config?.total_long_pool || 10000);
+  const usedRatios = ids.map((_, idx) => ratios[idx] ?? ratios[ratios.length - 1] ?? 1);
+  const rSum = usedRatios.reduce((a, b) => a + b, 0);
+  ids.forEach((mid, idx) => {
+    state.draftMembers[mid].short_limit = Math.round((totalS * usedRatios[idx] / rSum) * 10) / 10;
+    state.draftMembers[mid].long_limit = Math.round((totalL * usedRatios[idx] / rSum) * 10) / 10;
+  });
+  renderAllocation();
+  showToast('已套用分配比例，点击“保存配额分配”生效');
+}
+
+function addMemberDraft() {
+  const id = document.getElementById('newMemberId').value.trim();
+  const name = document.getElementById('newMemberName').value.trim() || id;
+  if (!id) return showToast('请输入新成员 ID');
+  if (state.draftMembers[id]) return showToast('该成员 ID 已存在');
+  state.draftMembers[id] = {
+    display_name: name,
+    short_limit: Number(state.config?.default_short_limit || 333),
+    long_limit: Number(state.config?.default_long_limit || 3333),
+  };
+  document.getElementById('newMemberId').value = '';
+  document.getElementById('newMemberName').value = '';
+  renderAllocation();
+}
+
+function removeMemberDraft(mid) {
+  if (Object.keys(state.draftMembers).length <= 1) return showToast('至少保留 1 位成员');
+  delete state.draftMembers[mid];
+  renderAllocation();
+}
+
+async function saveMembers() {
+  try {
+    const res = await api('/api/admin/members', {
+      method: 'POST',
+      body: JSON.stringify({ members: state.draftMembers }),
+    });
+    state.config = res.config;
+    state.summary = res.summary;
+    renderOverview();
+    renderAllocation();
+    showToast('成员配额已保存并立即热生效');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+/* 策略与权重 */
+function renderSettings() {
+  const c = state.config;
+  if (!c) return;
+  document.getElementById('setShortPool').value = c.total_short_pool;
+  document.getElementById('setLongPool').value = c.total_long_pool;
+  document.getElementById('setShortHours').value = c.window_short_hours;
+  document.getElementById('setLongDays').value = c.window_long_days;
+  document.getElementById('setAllowLight').checked = !!c.allow_light_models_over_quota;
+  document.getElementById('setTeamToken').value = c.team_token || '';
+  document.getElementById('setDefaultWeight').value = c.default_model_weight ?? 3.0;
+
+  const list = document.getElementById('weightList');
+  list.innerHTML = '';
+  (c.model_weights || []).forEach(w => appendWeightRow(w.keyword, w.weight));
+}
+
+function appendWeightRow(kw = '', weight = 1.0) {
+  const list = document.getElementById('weightList');
+  const div = document.createElement('div');
+  div.style.cssText = 'display:flex;gap:8px;margin-bottom:8px;align-items:center;';
+  div.className = 'weight-row';
+  div.innerHTML = `
+    <input type="text" class="w-kw mono" value="${esc(kw)}" placeholder="模型关键词，如 flash / pro">
+    <input type="number" class="w-val num-sm" step="0.5" min="0.1" value="${weight}">
+    <button class="btn btn-danger btn-sm" onclick="this.parentElement.remove()">删</button>
+  `;
+  list.appendChild(div);
+}
+function addWeightRow() { appendWeightRow('', 2.0); }
+
+function genRandomToken() {
+  const arr = new Uint8Array(12);
+  crypto.getRandomValues(arr);
+  document.getElementById('setTeamToken').value = 'cm_' + Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function saveSettings() {
+  const weights = [];
+  document.querySelectorAll('#weightList .weight-row').forEach(r => {
+    const kw = r.querySelector('.w-kw').value.trim();
+    const val = Number(r.querySelector('.w-val').value || 1);
+    if (kw) weights.push({ keyword: kw, weight: val });
+  });
+  try {
+    const res = await api('/api/admin/settings', {
+      method: 'POST',
+      body: JSON.stringify({
+        total_short_pool: Number(document.getElementById('setShortPool').value),
+        total_long_pool: Number(document.getElementById('setLongPool').value),
+        window_short_hours: Number(document.getElementById('setShortHours').value),
+        window_long_days: Number(document.getElementById('setLongDays').value),
+        allow_light_models_over_quota: document.getElementById('setAllowLight').checked,
+        team_token: document.getElementById('setTeamToken').value.trim(),
+        default_model_weight: Number(document.getElementById('setDefaultWeight').value),
+        model_weights: weights,
+      }),
+    });
+    state.config = res.config;
+    state.summary = res.summary;
+    renderOverview();
+    renderAllocation();
+    showToast('策略与权重已热更新生效');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+/* 流水与操作 */
+function renderLogs() {
+  const s = state.summary;
+  if (!s) return;
+  const sel = document.getElementById('logMemberFilter');
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">全部成员</option>' +
+    s.members.map(m => `<option value="${esc(m.member)}">${esc(m.display_name)} (${esc(m.member)})</option>`).join('');
+  sel.value = cur;
+
+  const rows = (s.recent || []).filter(r => !cur || r.member === cur);
+  const tbody = document.getElementById('logsTbody');
+  tbody.innerHTML = rows.length
+    ? rows.map(r => `<tr>
+        <td class="mono">${fmtTime(r.ts)}</td>
+        <td>${esc(r.member)}</td>
+        <td class="mono">${esc(r.model)}</td>
+        <td class="mono">${r.points}</td>
+        <td class="mono">${r.chars_delta}</td>
+      </tr>`).join('')
+    : '<tr><td colspan="5" style="color:var(--text-muted);text-align:center;padding:24px;">暂无上报记录</td></tr>';
+}
+
+async function resetMember(member, name) {
+  if (!confirm(`确定要清零「${name} (${member})」当前短窗口（近 5h）的计分记录吗？`)) return;
+  try {
+    const res = await api('/api/admin/member/reset', {
+      method: 'POST',
+      body: JSON.stringify({ member, scope: 'short' }),
+    });
+    state.summary = res.summary;
+    renderOverview();
+    renderLogs();
+    showToast(`已清零 ${name} 本轮记录（共 ${res.deleted} 条）`);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function openConfigModal(member, name) {
+  const cfg = {
+    server_url: window.location.origin,
+    team_token: state.config?.team_token || '',
+    member,
+    fail_open: true,
+    show_banner_on_session_start: true,
+    timeout_seconds: 3,
+  };
+  document.getElementById('cfgModalTitle').textContent = `${name} (${member}) 客户端配置`;
+  document.getElementById('cfgModalCode').textContent = JSON.stringify(cfg, null, 2);
+  document.getElementById('cfgModal').classList.remove('hidden');
+}
+
+function copyModalConfig() {
+  const text = document.getElementById('cfgModalCode').textContent;
+  navigator.clipboard.writeText(text).then(() => showToast('配置 JSON 已复制到剪贴板')).catch(() => showToast('请手动选中复制'));
+}
+
+function openCalibrateModal() {
+  document.getElementById('calPct').value = '';
+  document.getElementById('calNote').value = '';
+  document.getElementById('calModal').classList.remove('hidden');
+}
+
+function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
+
+async function submitCalibration() {
+  const pct = Number(document.getElementById('calPct').value);
+  if (Number.isNaN(pct) || pct < 0 || pct > 100) return showToast('请输入 0 ~ 100 的百分比');
+  try {
+    const res = await api('/api/calibrate', {
+      method: 'POST',
+      body: JSON.stringify({
+        official_remaining_pct: pct,
+        note: document.getElementById('calNote').value.trim(),
+      }),
+    });
+    state.summary = res.summary;
+    renderOverview();
+    closeModal('calModal');
+    showToast(`已录入官方校准：剩余 ${pct}%`);
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+async function updatePassword() {
+  try {
+    await api('/api/admin/password', {
+      method: 'POST',
+      body: JSON.stringify({
+        current_password: document.getElementById('secOldPass').value,
+        new_username: document.getElementById('secNewUser').value.trim(),
+        new_password: document.getElementById('secNewPass').value,
+      }),
+    });
+    document.getElementById('secOldPass').value = '';
+    document.getElementById('secNewPass').value = '';
+    await loadOverview(true);
+    showToast('管理员账号密码已更新并持久化保存');
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+init();
+</script>
+</body>
+</html>

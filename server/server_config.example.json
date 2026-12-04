@@ -1,6 +1,8 @@
 {
   "host": "0.0.0.0",
   "port": 18765,
+  "admin_username": "admin",
+  "admin_password": "change-me-admin-pass",
   "team_token": "请改成你们三个人约定的随机密钥_例如_xy20x_9f8a7b",
   "db_path": "carpool_meter.db",
   "window_short_hours": 5,
