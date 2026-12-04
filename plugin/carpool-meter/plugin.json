@@ -1,0 +1,12 @@
+{
+  "name": "carpool-meter",
+  "displayName": "拼车油表 (Carpool Meter)",
+  "description": "3人拼车共享额度记账与超额拦截插件：发请求前校验个人配额并拦截超限调用，支持在对话中零 Token 消耗查看全车关联成员实时用量。",
+  "version": "1.0.0",
+  "disabled": true,
+  "suggestedPrompts": [
+    "查一下我们车队 3 个关联账号现在的额度使用情况",
+    "记录一次官方 /usage 剩余百分比校准数据",
+    "看看最近 5 小时谁用高配模型最多"
+  ]
+}

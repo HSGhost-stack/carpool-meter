@@ -1,0 +1,8 @@
+{
+  "server_url": "http://你的Linux服务器IP:18765",
+  "team_token": "请改成和服务端一致的密钥",
+  "member": "member-a",
+  "fail_open": true,
+  "show_banner_on_session_start": true,
+  "timeout_seconds": 3
+}

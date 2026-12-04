@@ -1,0 +1,25 @@
+{
+  "carpool-meter-guard": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python3 scripts/quota_hook.py session_start",
+        "timeout": 8
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python3 scripts/quota_hook.py pre_invocation",
+        "timeout": 8
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "python3 scripts/quota_hook.py post_invocation",
+        "timeout": 8
+      }
+    ]
+  }
+}

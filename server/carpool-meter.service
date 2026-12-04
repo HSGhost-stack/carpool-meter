@@ -1,0 +1,13 @@
+[Unit]
+Description=Carpool Meter Server for Antigravity
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/carpool-meter/server
+ExecStart=/usr/bin/python3 /opt/carpool-meter/server/server.py -c /opt/carpool-meter/server/server_config.json
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,15 @@
+# 本地私有配置与密钥（切勿提交）
+server/server_config.json
+plugin/carpool-meter/config.json
+**/config.json
+
+# 运行期数据与缓存
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+.state/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db

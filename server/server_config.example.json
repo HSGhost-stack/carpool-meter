@@ -1,0 +1,45 @@
+{
+  "host": "0.0.0.0",
+  "port": 18765,
+  "team_token": "请改成你们三个人约定的随机密钥_例如_xy20x_9f8a7b",
+  "db_path": "carpool_meter.db",
+  "window_short_hours": 5,
+  "window_long_days": 7,
+  "total_short_pool": 1000,
+  "total_long_pool": 10000,
+  "default_short_limit": 333,
+  "default_long_limit": 3333,
+  "allow_light_models_over_quota": true,
+  "light_model_keywords": ["flash", "lite", "hydrogen"],
+  "model_weights": [
+    { "keyword": "flash", "weight": 1.0 },
+    { "keyword": "lite", "weight": 1.0 },
+    { "keyword": "hydrogen", "weight": 1.0 },
+    { "keyword": "opus", "weight": 8.0 },
+    { "keyword": "ultra", "weight": 8.0 },
+    { "keyword": "high", "weight": 6.0 },
+    { "keyword": "deep", "weight": 6.0 },
+    { "keyword": "pro", "weight": 4.0 },
+    { "keyword": "neon", "weight": 4.0 },
+    { "keyword": "sonnet", "weight": 4.0 }
+  ],
+  "default_model_weight": 3.0,
+  "chars_per_point": 4000,
+  "members": {
+    "member-a": {
+      "display_name": "车主(我)",
+      "short_limit": 333,
+      "long_limit": 3333
+    },
+    "member-b": {
+      "display_name": "队友B",
+      "short_limit": 333,
+      "long_limit": 3333
+    },
+    "member-c": {
+      "display_name": "队友C",
+      "short_limit": 333,
+      "long_limit": 3333
+    }
+  }
+}
