@@ -340,6 +340,16 @@
   <!-- Tab 2: 额度分配 -->
   <section id="tab-allocation" class="hidden">
     <div class="card" style="margin-bottom:14px;">
+      <div class="switch-row" style="margin-bottom:14px;">
+        <div>
+          <div style="font-size:14px;font-weight:600;">启用短窗口（5 小时）限额拦截</div>
+          <div class="sub-text">Ultra 套餐无 5 小时硬限制，关闭后仅按 7 天周上限拦截（近 5 小时仍保留为活跃统计）</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="quickShortLimitToggle" onchange="quickToggleShortLimit(this.checked)">
+          <span class="slider-toggle"></span>
+        </label>
+      </div>
       <div class="preset-bar">
         <div>
           <strong style="font-size:15px;">成员配额分配</strong>
@@ -390,6 +400,17 @@
             <label>长窗口时长（天）</label>
             <input type="number" id="setLongDays" min="1" step="1">
           </div>
+        </div>
+
+        <div class="switch-row" style="margin-bottom:10px;">
+          <div>
+            <div style="font-size:14px;font-weight:600;">启用短窗口（5 小时）限额拦截</div>
+            <div class="sub-text">关闭后仅按 7 天周上限拦截（适合 Ultra 套餐），近 5 小时数据仍作为活跃参考展示</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="setEnableShortLimit">
+            <span class="slider-toggle"></span>
+          </label>
         </div>
 
         <div class="switch-row" style="margin-bottom:14px;">
@@ -669,14 +690,22 @@ function renderOverview() {
   if (!s) return;
   const sh = Math.round(s.window_short_hours);
   const ld = Math.round(s.window_long_days);
+  const shortEnabled = !!s.enable_short_window_limit;
 
-  document.getElementById('shortPoolTitle').textContent = `全车近 ${sh} 小时总油表`;
-  document.getElementById('shortPoolNum').textContent = `${s.team_short_points} / ${s.team_short_pool}`;
+  document.getElementById('shortPoolTitle').textContent = shortEnabled ? `全车近 ${sh} 小时总油表` : `全车近 ${sh} 小时活跃参考`;
+  document.getElementById('shortPoolNum').textContent = shortEnabled ? `${s.team_short_points} / ${s.team_short_pool}` : `${s.team_short_points} 分`;
+  document.getElementById('shortPoolSub').textContent = shortEnabled ? '各成员短窗口分摊消耗占比一览' : `已关闭 ${sh}h 限额拦截（Ultra 模式 · 仅按 ${ld} 天周上限控制）`;
   const sb = document.getElementById('shortPoolBadge');
-  const sm = statusMeta(s.team_short_pct);
-  sb.className = `pill ${sm.cls}`;
-  sb.textContent = `已用 ${s.team_short_pct}%`;
-  renderStacked('shortStackedBar', 'shortLegend', s.members, s.team_short_pool, 'short_points');
+  if (shortEnabled) {
+    const sm = statusMeta(s.team_short_pct);
+    sb.className = `pill ${sm.cls}`;
+    sb.textContent = `已用 ${s.team_short_pct}%`;
+  } else {
+    sb.className = 'pill';
+    sb.textContent = '仅统计 · 未限流';
+  }
+  const shortScale = shortEnabled ? s.team_short_pool : Math.max(s.team_short_points, 1);
+  renderStacked('shortStackedBar', 'shortLegend', s.members, shortScale, 'short_points');
 
   document.getElementById('longPoolTitle').textContent = `全车近 ${ld} 天总油表`;
   document.getElementById('longPoolNum').textContent = `${s.team_long_points} / ${s.team_long_pool}`;
@@ -693,12 +722,24 @@ function renderOverview() {
 
   const cards = document.getElementById('memberCards');
   cards.innerHTML = '';
+  const maxShortPts = Math.max(1, ...s.members.map(x => x.short_points || 0));
   s.members.forEach((m, i) => {
     const color = PALETTE[i % PALETTE.length];
-    const st = statusMeta(Math.max(m.short_pct, m.long_pct));
+    const effectivePct = shortEnabled ? Math.max(m.short_pct, m.long_pct) : m.long_pct;
+    const st = statusMeta(effectivePct);
     const modelsHtml = (m.models_short || []).length
       ? m.models_short.map(x => `<span class="tag mono">${esc(x.model)} · ${x.calls}次/${x.points}分</span>`).join('')
       : '<span class="sub-text">近窗口暂无模型调用</span>';
+
+    const shortMetricHtml = shortEnabled
+      ? `<div class="metric-row">
+          <div class="metric-head"><span>近 ${sh} 小时 (${m.short_calls}次)</span><span class="mono">${m.short_points} / ${m.short_limit} (${m.short_pct}%)</span></div>
+          <div class="bar-track" style="margin-top:0;"><div class="bar-fill" style="width:${Math.min(100,m.short_pct)}%;background:${statusMeta(m.short_pct).color}"></div></div>
+        </div>`
+      : `<div class="metric-row">
+          <div class="metric-head"><span>近 ${sh} 小时活跃 (${m.short_calls}次 · 不限流)</span><span class="mono">${m.short_points} 分</span></div>
+          <div class="bar-track" style="margin-top:0;"><div class="bar-fill" style="width:${Math.min(100,(m.short_points/maxShortPts)*100)}%;background:#38bdf8;opacity:.75;"></div></div>
+        </div>`;
 
     const card = document.createElement('div');
     card.className = 'card';
@@ -713,10 +754,7 @@ function renderOverview() {
         </div>
         <span class="pill ${st.cls}"><span class="dot"></span>${st.text}</span>
       </div>
-      <div class="metric-row">
-        <div class="metric-head"><span>近 ${sh} 小时 (${m.short_calls}次)</span><span class="mono">${m.short_points} / ${m.short_limit} (${m.short_pct}%)</span></div>
-        <div class="bar-track" style="margin-top:0;"><div class="bar-fill" style="width:${Math.min(100,m.short_pct)}%;background:${statusMeta(m.short_pct).color}"></div></div>
-      </div>
+      ${shortMetricHtml}
       <div class="metric-row">
         <div class="metric-head"><span>近 ${ld} 天 (${m.long_calls}次)</span><span class="mono">${m.long_points} / ${m.long_limit} (${m.long_pct}%)</span></div>
         <div class="bar-track" style="margin-top:0;"><div class="bar-fill" style="width:${Math.min(100,m.long_pct)}%;background:${m.long_pct>=100?'#f43f5e':(m.long_pct>=80?'#f59e0b':'#10b981')}"></div></div>
@@ -724,7 +762,7 @@ function renderOverview() {
       <div class="tags">${modelsHtml}</div>
       <div class="card-actions">
         <button class="btn btn-ghost btn-sm" onclick="openConfigModal('${esc(m.member)}','${esc(m.display_name)}')">接入配置</button>
-        <button class="btn btn-ghost btn-sm" onclick="resetMember('${esc(m.member)}','${esc(m.display_name)}')">清零本轮</button>
+        <button class="btn btn-ghost btn-sm" onclick="resetMember('${esc(m.member)}','${esc(m.display_name)}','${shortEnabled?'short':'long'}')">${shortEnabled?'清零本轮(5h)':'清零本周(7d)'}</button>
       </div>
     `;
     cards.appendChild(card);
@@ -737,6 +775,9 @@ function renderAllocation() {
   list.innerHTML = '';
   const totalS = Number(state.config?.total_short_pool || 1000);
   const totalL = Number(state.config?.total_long_pool || 10000);
+  const shortEnabled = !!state.config?.enable_short_window_limit;
+  const quickToggle = document.getElementById('quickShortLimitToggle');
+  if (quickToggle) quickToggle.checked = shortEnabled;
   const ids = Object.keys(state.draftMembers);
 
   ids.forEach((mid, i) => {
@@ -755,8 +796,8 @@ function renderAllocation() {
         <button class="btn btn-danger btn-sm" onclick="removeMemberDraft('${esc(mid)}')">删除</button>
       </div>
       <div class="alloc-controls">
-        <div>
-          <div class="metric-head"><span>短窗口上限（5h 积分）</span><span class="mono" id="spct-${esc(mid)}"></span></div>
+        <div style="${shortEnabled ? '' : 'opacity:0.45;'}">
+          <div class="metric-head"><span>短窗口上限（5h 积分${shortEnabled ? '' : ' · 已关闭'}）</span><span class="mono" id="spct-${esc(mid)}"></span></div>
           <div class="slider-row">
             <input type="range" min="10" max="${Math.max(totalS, m.short_limit)}" step="5" value="${m.short_limit}"
               oninput="updateDraftVal('${esc(mid)}','short_limit',this.value,true)">
@@ -765,7 +806,7 @@ function renderAllocation() {
           </div>
         </div>
         <div>
-          <div class="metric-head"><span>周窗口上限（7d 积分）</span><span class="mono" id="lpct-${esc(mid)}"></span></div>
+          <div class="metric-head"><span>周窗口上限（7d 积分 · 当前主限额）</span><span class="mono" id="lpct-${esc(mid)}"></span></div>
           <div class="slider-row">
             <input type="range" min="50" max="${Math.max(totalL, m.long_limit)}" step="50" value="${m.long_limit}"
               oninput="updateDraftVal('${esc(mid)}','long_limit',this.value,true)">
@@ -778,6 +819,24 @@ function renderAllocation() {
     list.appendChild(row);
   });
   refreshAllocSummary();
+}
+
+async function quickToggleShortLimit(enabled) {
+  try {
+    const res = await api('/api/admin/settings', {
+      method: 'POST',
+      body: JSON.stringify({ enable_short_window_limit: !!enabled }),
+    });
+    state.config = res.config;
+    state.summary = res.summary;
+    renderOverview();
+    renderAllocation();
+    renderSettings();
+    showToast(enabled ? '已开启 5 小时短窗口限额拦截' : '已关闭 5 小时限额拦截（仅按 7 天周上限控制）');
+  } catch (err) {
+    showToast(err.message);
+    await loadOverview(true);
+  }
 }
 
 function updateDraftVal(mid, field, val, fromSlider) {
@@ -871,6 +930,7 @@ function renderSettings() {
   document.getElementById('setLongPool').value = c.total_long_pool;
   document.getElementById('setShortHours').value = c.window_short_hours;
   document.getElementById('setLongDays').value = c.window_long_days;
+  document.getElementById('setEnableShortLimit').checked = !!c.enable_short_window_limit;
   document.getElementById('setAllowLight').checked = !!c.allow_light_models_over_quota;
   document.getElementById('setTeamToken').value = c.team_token || '';
   document.getElementById('setDefaultWeight').value = c.default_model_weight ?? 3.0;
@@ -915,6 +975,7 @@ async function saveSettings() {
         total_long_pool: Number(document.getElementById('setLongPool').value),
         window_short_hours: Number(document.getElementById('setShortHours').value),
         window_long_days: Number(document.getElementById('setLongDays').value),
+        enable_short_window_limit: document.getElementById('setEnableShortLimit').checked,
         allow_light_models_over_quota: document.getElementById('setAllowLight').checked,
         team_token: document.getElementById('setTeamToken').value.trim(),
         default_model_weight: Number(document.getElementById('setDefaultWeight').value),
@@ -954,17 +1015,18 @@ function renderLogs() {
     : '<tr><td colspan="5" style="color:var(--text-muted);text-align:center;padding:24px;">暂无上报记录</td></tr>';
 }
 
-async function resetMember(member, name) {
-  if (!confirm(`确定要清零「${name} (${member})」当前短窗口（近 5h）的计分记录吗？`)) return;
+async function resetMember(member, name, scope = 'short') {
+  const label = scope === 'long' ? '近 7 天周窗口' : '近 5 小时短窗口';
+  if (!confirm(`确定要清零「${name} (${member})」${label}的计分记录吗？`)) return;
   try {
     const res = await api('/api/admin/member/reset', {
       method: 'POST',
-      body: JSON.stringify({ member, scope: 'short' }),
+      body: JSON.stringify({ member, scope }),
     });
     state.summary = res.summary;
     renderOverview();
     renderLogs();
-    showToast(`已清零 ${name} 本轮记录（共 ${res.deleted} 条）`);
+    showToast(`已清零 ${name} ${label}记录（共 ${res.deleted} 条）`);
   } catch (err) {
     showToast(err.message);
   }

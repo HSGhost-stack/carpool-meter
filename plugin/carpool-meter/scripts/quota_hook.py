@@ -134,13 +134,22 @@ def get_transcript_delta(transcript_path: str, update_offset: bool = False) -> i
 def format_team_markdown(summary: dict, current_member: str, header: str = "") -> str:
     short_h = int(summary.get("window_short_hours", 5))
     long_d = int(summary.get("window_long_days", 7))
+    short_enabled = bool(summary.get("enable_short_window_limit", False))
     parts = []
     for m in summary.get("members", []):
         tag = f"**{m['display_name']}(你)**" if m["member"] == current_member else m["display_name"]
-        parts.append(f"{tag} `{m['short_pct']}%` (周 `{m['long_pct']}%`)")
+        if short_enabled:
+            parts.append(f"{tag} `{m['short_pct']}%` (周 `{m['long_pct']}%`)")
+        else:
+            parts.append(f"{tag} 周 `{m['long_pct']}%` (近{short_h}h `{m['short_points']}分`)")
 
     line = " ｜ ".join(parts) if parts else "暂无记录"
-    title = header or f"车队近 {short_h}h 额度账本（全车估算已用 {summary.get('team_short_pct', 0)}% / 周 {summary.get('team_long_pct', 0)}%）"
+    if header:
+        title = header
+    elif short_enabled:
+        title = f"车队近 {short_h}h 额度账本（全车估算已用 {summary.get('team_short_pct', 0)}% / 周 {summary.get('team_long_pct', 0)}%）"
+    else:
+        title = f"车队近 {long_d} 天周额度账本（全车估算已用 {summary.get('team_long_pct', 0)}%，{short_h}h 限制已关）"
 
     lines = [f"> **{title}**", f"> {line}"]
     cal = summary.get("latest_calibration")
@@ -153,9 +162,11 @@ def format_team_markdown(summary: dict, current_member: str, header: str = "") -
 def format_status_cli(summary: dict, current_member: str) -> str:
     short_h = int(summary.get("window_short_hours", 5))
     long_d = int(summary.get("window_long_days", 7))
+    short_enabled = bool(summary.get("enable_short_window_limit", False))
+    short_tag = f"{summary['team_short_points']} / {summary['team_short_pool']} 分（{summary['team_short_pct']}%）" if short_enabled else f"{summary['team_short_points']} 分（仅统计，未开启 {short_h}h 拦截）"
     lines = [
         f"=== 车队共享额度实时汇总 ===",
-        f"全车近 {short_h}h 合计：{summary['team_short_points']} / {summary['team_short_pool']} 分（{summary['team_short_pct']}%）",
+        f"全车近 {short_h}h 合计：{short_tag}",
         f"全车近 {long_d}d 合计：{summary['team_long_points']} / {summary['team_long_pool']} 分（{summary['team_long_pct']}%）",
         "",
         "【关联成员明细】",
@@ -167,9 +178,10 @@ def format_status_cli(summary: dict, current_member: str) -> str:
             if m.get("last_ts")
             else "从未活跃"
         )
+        short_part = f"{short_h}h: {m['short_points']}/{m['short_limit']}分 ({m['short_pct']}%, {m['short_calls']}次)" if short_enabled else f"{short_h}h活跃: {m['short_points']}分 ({m['short_calls']}次)"
         lines.append(
             f"- {m['display_name']} ({m['member']}){me_mark} | "
-            f"{short_h}h: {m['short_points']}/{m['short_limit']}分 ({m['short_pct']}%, {m['short_calls']}次) | "
+            f"{short_part} | "
             f"{long_d}d: {m['long_points']}/{m['long_limit']}分 ({m['long_pct']}%, {m['long_calls']}次) | "
             f"活跃: {last_str}"
         )

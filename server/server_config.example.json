@@ -5,6 +5,7 @@
   "admin_password": "change-me-admin-pass",
   "team_token": "请改成你们三个人约定的随机密钥_例如_xy20x_9f8a7b",
   "db_path": "carpool_meter.db",
+  "enable_short_window_limit": false,
   "window_short_hours": 5,
   "window_long_days": 7,
   "total_short_pool": 1000,

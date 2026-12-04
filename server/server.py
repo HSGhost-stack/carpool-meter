@@ -33,6 +33,7 @@ DEFAULT_CONFIG = {
     "session_secret": "",
     "session_ttl_hours": 168,
     "db_path": "carpool_meter.db",
+    "enable_short_window_limit": False,
     "window_short_hours": 5,
     "window_long_days": 7,
     "default_short_limit": 333.0,
@@ -224,6 +225,7 @@ class QuotaStore:
             return {
                 "admin_username": self.config.get("admin_username", "admin"),
                 "team_token": self.config.get("team_token", ""),
+                "enable_short_window_limit": bool(self.config.get("enable_short_window_limit", False)),
                 "window_short_hours": float(self.config.get("window_short_hours", 5)),
                 "window_long_days": float(self.config.get("window_long_days", 7)),
                 "total_short_pool": float(self.config.get("total_short_pool", 1000.0)),
@@ -265,6 +267,8 @@ class QuotaStore:
 
     def update_settings(self, payload: dict) -> dict:
         with self.lock:
+            if "enable_short_window_limit" in payload:
+                self.config["enable_short_window_limit"] = bool(payload["enable_short_window_limit"])
             if "total_short_pool" in payload:
                 self.config["total_short_pool"] = max(1.0, round(float(payload["total_short_pool"]), 1))
             if "total_long_pool" in payload:
@@ -509,6 +513,7 @@ class QuotaStore:
 
         return {
             "now": now,
+            "enable_short_window_limit": bool(self.config.get("enable_short_window_limit", False)),
             "window_short_hours": short_hours,
             "window_long_days": long_days,
             "team_short_points": round(team_short_points, 2),
@@ -535,15 +540,21 @@ class QuotaStore:
 
         is_light = self.is_light_model(model_name)
         allow_light = bool(self.config.get("allow_light_models_over_quota", True))
-        exceeded_short = me["short_points"] >= me["short_limit"]
+        short_enabled = bool(self.config.get("enable_short_window_limit", False))
+        exceeded_short = short_enabled and (me["short_points"] >= me["short_limit"])
         exceeded_long = me["long_points"] >= me["long_limit"]
 
         if exceeded_short or exceeded_long:
             if is_light and allow_light:
+                scope_desc = (
+                    f"5h {me['short_pct']}% / 7d {me['long_pct']}%"
+                    if short_enabled
+                    else f"7d {me['long_pct']}%"
+                )
                 return {
                     "allowed": True,
                     "warning": (
-                        f"你的配额已达上限（5h {me['short_pct']}% / 7d {me['long_pct']}%），"
+                        f"你的配额已达上限（{scope_desc}），"
                         f"当前为轻量模型 ({model_name}) 已豁免放行。"
                     ),
                     "reason": "",
@@ -565,10 +576,10 @@ class QuotaStore:
             }
 
         warning = ""
-        if me["short_pct"] >= 80.0:
+        if short_enabled and me["short_pct"] >= 80.0:
             warning = f"提醒：你本轮 {int(summary['window_short_hours'])}h 配额已用 {me['short_pct']}%（{me['short_points']}/{me['short_limit']}），建议简单任务切 Flash。"
         elif me["long_pct"] >= 80.0:
-            warning = f"提醒：你本周 {int(summary['window_long_days'])}d 配额已用 {me['long_pct']}%（{me['long_points']}/{me['long_limit']}）。"
+            warning = f"提醒：你本周 {int(summary['window_long_days'])}d 配额已用 {me['long_pct']}%（{me['long_points']}/{me['long_limit']}），建议简单任务切 Flash。"
 
         return {"allowed": True, "warning": warning, "reason": "", "summary": summary, "me": me}
 
